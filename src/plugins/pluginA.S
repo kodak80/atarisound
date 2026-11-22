@@ -33,7 +33,8 @@ _mxTimerAVec:
     bclr    #0,_mxTimerALock        // unlock
     rte
 .skipTimerA:
-    bclr    #0,_mxTimerALock        // unlock interrupt
+    // the lock belongs to whoever set it (the busy handler or mxDisableTimerA),
+    // so don't release it here or the next interrupt re-enters the handler
     move.b  #0xdf,0xfa0f.w          // clear timer-a in service
     rte
 
