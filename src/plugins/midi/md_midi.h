@@ -57,7 +57,7 @@ typedef struct
     uint32        _startOffset;       ///< start of the track in bytes from start of file
     uint32        _currOffset;        ///< offset from start of the track for the next read of SD data
     bool          _endOfTrack;        ///< true when we have reached end of track or we have encountered an undefined event
-    uint32        _elapsedTicks;      ///< the total number of elapsed ticks since last event
+    uint32        _nextTick;          ///< absolute song tick of the next event (its delta-time is already read)
     MD_midi_event _mev;               ///< data for MIDI callback function - persists between calls for run-on messages
 } MD_MFTrack;
 
@@ -80,11 +80,20 @@ typedef struct {
     uint16      _trackCount;                                ///< number of tracks in file
 
     uint16      _ticksPerQuarterNote;                       ///< time base of file
-    uint32      _tickTime;                                  ///< calculated per tick based on other data for MIDI file
-    uint16      _lastTickError;                             ///< error brought forward from last tick check
-    uint32      _lastTickCheckTime;                         ///< the last time (microsec) an tick check was performed
+    bool        _smpte;                                     ///< SMPTE time base: ticks per second fixed, tempo events ignored
+    uint32      _usPerQuarter;                              ///< current tempo, exactly as in the file (us per quarter note)
 
-    bool        _synchDone;                                 ///< sync up at the start of all tracks
+    // Song clock, driven once per timer interrupt without multiply/divide.
+    // Units are 1/16 us x ticks, so a 1024 Hz timer (976.5625 us) is exact:
+    //   every interrupt: _clockAcc += _clockStep (= timer period * ppqn)
+    //   one song tick has passed for every _clockThreshold (= us per quarter) in _clockAcc
+    uint32      _clockUs16;                                 ///< timer period in 1/16 us
+    uint32      _clockStep;                                 ///< _clockUs16 * ppqn
+    uint32      _clockThreshold;                            ///< _usPerQuarter * 16
+    uint32      _clockAcc;                                  ///< accumulator
+    uint32      _now;                                       ///< current song tick
+    uint32      _nextDue;                                   ///< earliest _nextTick over all tracks
+
     bool        _paused;                                    ///< if true we are currently paused
     bool        _looping;                                   ///< if true we are currently looping
 
@@ -104,7 +113,8 @@ extern MD_MIDIFile* MD_OpenFile(const char* filename);
 extern MD_MIDIFile* MD_OpenBuffer(uint8* buffer);
 extern void MD_Close(MD_MIDIFile* md);
 
-extern void MD_Update(MD_MIDIFile* mf, uint32 microSeconds);
+extern void MD_SetClock(MD_MIDIFile* mf, uint32 timerHz);     ///< call before MD_Restart, with the real timer rate
+extern void MD_Tick(MD_MIDIFile* mf, uint16 interrupts);      ///< call from the timer with the number of interrupts since last call
 extern void MD_Pause(MD_MIDIFile* mf, bool bMode);
 extern void MD_Restart(MD_MIDIFile* mf);
 extern bool MD_isEOF(MD_MIDIFile* mf);

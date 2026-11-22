@@ -29,8 +29,15 @@
 // -----------------------------------------------------------------------
 
 // Timer frequency
-#define TIMERA_HZ_FAST     1000
-#define TIMERA_HZ_SLOW      200
+// 1024 Hz is exact on the MFP (2457600 / 16 / 150) and the song clock
+// needs no multiply/divide per interrupt, so plain 68000s get ~1 ms timing too.
+#define TIMERA_HZ          1024
+
+// Send 0x8n note-off with default release velocity (0x40) or 0 as 0x9n vel 0,
+// so note-on/off on a channel share running status. Real release velocities pass through.
+#ifndef MIDI_NOTEOFF_AS_NOTEON
+#define MIDI_NOTEOFF_AS_NOTEON  1
+#endif
 
 // Midi drivers
 #ifndef ENABLE_MIDI_ACIA
@@ -49,7 +56,8 @@ static MD_MIDIFile* midi = 0;
 static void (*midiWrite)(uint8* buf, uint16 size) = 0;
 static uint32 midiTimerTargetHz;
 static uint32 midiTimerRealHz;
-static uint32 midiMicrosPerTick;
+static uint32 midiLastTicks;
+static uint8  midiRunningStatus;
 static uint16 savBuf[23*2*12];
 
 // -----------------------------------------------------------------------
@@ -137,17 +145,50 @@ static void midiWrite_isa(uint8* buf, uint16 size) {
 #endif
 
 
+// Channel messages use MIDI running status: the status byte is only sent
+// when it differs from the last one. Every byte saved is 320us less spent
+// waiting for the ACIA inside the timer interrupt.
 void midiEventHandler(MD_midi_event *pev) {
-    midiWrite(pev->data, pev->size);
+    uint8 msg[3];
+    uint8 size = pev->size;
+    msg[0] = pev->data[0];
+    msg[1] = pev->data[1];
+    msg[2] = pev->data[2];
+#if MIDI_NOTEOFF_AS_NOTEON
+    if ((msg[0] & 0xf0) == 0x80 && size == 3 && (msg[2] == 0x40 || msg[2] == 0)) {
+        msg[0] |= 0x10;     // 0x8n -> 0x9n
+        msg[2] = 0;
+    }
+#endif
+    if (msg[0] == midiRunningStatus) {
+        midiWrite(&msg[1], size - 1);
+    } else {
+        midiWrite(msg, size);
+        midiRunningStatus = (msg[0] < 0xf0) ? msg[0] : 0;
+    }
 }
 void midiSysexHandler(MD_sysex_event *pev) {
     midiWrite(pev->data, pev->size);
+    midiRunningStatus = 0;  // SysEx cancels running status
 }
 
 static void midiUpdate_timerA() {
+    // mxTimerATicks also counts interrupts that were skipped while this
+    // handler was still busy, so catch up on those instead of losing time
+    uint32 ticks = mxTimerATicks;
+    uint16 n = (uint16)(ticks - midiLastTicks);
+    midiLastTicks = ticks;
     if (midi) {
-        MD_Update(midi, mxTimerATicks * midiMicrosPerTick);
+        MD_Tick(midi, n);
     }
+}
+
+static void midiStart() {
+    midiRunningStatus = 0;  // the receiver may have missed our last status
+    midiLastTicks = mxTimerATicks;
+    midiTimerRealHz = mxHookTimerA(midiUpdate_timerA, midiTimerTargetHz);
+    MD_SetClock(midi, midiTimerRealHz);
+    MD_Restart(midi);
 }
 
 static void midiUnload() {
@@ -173,12 +214,8 @@ static bool pluginInit() {
     midi = 0;
     midiWrite = 0;
 
-    // pick a timer frequency based on cpu model
-    uint32 cookie = 0;
-    midiTimerTargetHz = TIMERA_HZ_SLOW;
-    if ((Getcookie(C__CPU, (long*)&cookie) == C_FOUND) && (cookie >= 30)) {
-        midiTimerTargetHz = TIMERA_HZ_FAST;
-    }
+    midiTimerTargetHz = TIMERA_HZ;
+    midiRunningStatus = 0;
 
     // pick machine dependent output routine
     uint32 c_mch = 0;
@@ -265,9 +302,7 @@ int mx_get_songs() {
 
 int mx_set() {
     if (midi) {
-        midiTimerRealHz = mxHookTimerA(midiUpdate_timerA, midiTimerTargetHz);
-        midiMicrosPerTick = 1000000 / midiTimerRealHz;
-        MD_Restart(midi);
+        midiStart();
         return MXP_OK;
     }
     return MXP_ERROR;
@@ -377,9 +412,7 @@ void jamOnInfo(jamSongInfo* songInfo) {
 
 void jamOnPlay() {
     if (midi) {
-        midiTimerRealHz = mxHookTimerA(midiUpdate_timerA, midiTimerTargetHz);
-        midiMicrosPerTick = 1000000 / midiTimerRealHz;
-        MD_Restart(midi);
+        midiStart();
     }
 }
 

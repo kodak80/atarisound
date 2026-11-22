@@ -63,12 +63,6 @@
 // ---------------------------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------------------------
-static uint32 currentMicros;
-static inline uint32 micros() {
-    return currentMicros;
-//    uint32 hz200 = *((volatile uint32*)0x4ba);
-//    return hz200 * 5000UL;
-}
 
 
 // ---------------------------------------------------------------------------------------------
@@ -106,7 +100,7 @@ char* fd_fgets(MD_MFBuf* fd, char* buf, uint32 buflen) {
 }
 
 static inline uint32 fd_read(MD_MFBuf* fd, uint8* buf, uint32 len) {
-    memcpy(buf, fd->_data, len);
+    memcpy(buf, &fd->_data[fd->_pos], len);     // was copying from the start of the file
     fd->_pos += len;
     return len;
 }
@@ -137,70 +131,39 @@ static inline uint32 fd_readVarLen(MD_MFBuf* fd)
 // midi file helpers
 // ---------------------------------------------------------------------------------------------
 
-static inline uint32 mf_getTickTime(MD_MIDIFile* mf) { return (mf->_tickTime); }
 static inline uint16 mf_getTempo(MD_MIDIFile* mf) { return(mf->_tempo); }
-static inline int16  mf_getTempoAdjust(MD_MIDIFile* mf) { return(mf->_tempoDelta); }
-static inline uint16 mf_getTicksPerQuarterNote(MD_MIDIFile* mf) { return(mf->_ticksPerQuarterNote); }
 static inline uint16 mf_getTimeSignature(MD_MIDIFile* mf) { return((mf->_timeSignature[0]<<8) + mf->_timeSignature[1]); }
 
-uint16 mf_tickClock(MD_MIDIFile* mf) {
-    // check if enough time has passed for a MIDI tick and work out how many!
-    uint16  ticks = 0;
-    uint32 elapsedTime = mf->_lastTickError + micros() - mf->_lastTickCheckTime;
-    if (elapsedTime >= mf->_tickTime) {
-        ticks = elapsedTime/mf->_tickTime;
-        mf->_lastTickError = elapsedTime - (mf->_tickTime * ticks);
-        mf->_lastTickCheckTime = micros();    // save for next round of checks
+// Recalculate the song clock after a change of timer rate, time base or tempo.
+// Only called on those changes, so the multiply here is not in the per-interrupt path.
+static void mf_calcClock(MD_MIDIFile* mf) {
+    uint32 ppqn = mf->_ticksPerQuarterNote ? mf->_ticksPerQuarterNote : 1;
+    uint32 usq  = mf->_usPerQuarter ? mf->_usPerQuarter : 1;
+    if (mf->_smpte) {
+        // SMPTE: ppqn holds ticks per second, so 'quarter' = 1 second
+        usq = 1000000;
     }
-    return(ticks);
-}
-
-static void mf_calcTickTime(MD_MIDIFile* mf) {
-    // 1 tick = microseconds per beat / ticks per Q note
-    // The variable "microseconds per beat" is specified by a MIDI event carrying 
-    // the set tempo meta message. If it is not specified then it is 500,000 microseconds 
-    // by default, which is equivalent to 120 beats per minute. 
-    // If the MIDI time division is 60 ticks per beat and if the microseconds per beat 
-    // is 500,000, then 1 tick = 500,000 / 60 = 8333.33 microseconds.
-    if ((mf->_tempo + mf->_tempoDelta != 0) && mf->_ticksPerQuarterNote != 0 && mf->_timeSignature[1] != 0) {
-        mf->_tickTime = (60 * 1000000L) / (mf->_tempo + mf->_tempoDelta); // microseconds per beat
-        mf->_tickTime /= mf->_ticksPerQuarterNote;
-    }
+    mf->_clockStep = mf->_clockUs16 * ppqn;
+    mf->_clockThreshold = usq << 4;
 }
 
 static void mf_setMicrosecondPerQuarterNote(MD_MIDIFile* mf, uint32 m) {
-    // This is the value given in the META message setting tempo
-    // work out the tempo from the delta by reversing the calcs in
-    // calctickTime - m is already per quarter note
-    mf->_tempo = (60 * 1000000L) / m;
-    mf_calcTickTime(mf);
-}
-static void mf_setTempo(MD_MIDIFile* mf, uint16 t) {
-    if ((mf->_tempoDelta + t) > 0) mf->_tempo = t;
-    mf_calcTickTime(mf);
-}
-static void mf_setTempoAdjust(MD_MIDIFile* mf, int16 t) {
-    if ((t + mf->_tempo) > 0) mf->_tempoDelta = t;
-    mf_calcTickTime(mf);
+    // This is the value given in the META message setting tempo.
+    // Keep it exactly; the old code rounded it to whole BPM, which made songs drift.
+    if (m == 0)
+        return;
+    mf->_usPerQuarter = m;
+    mf->_tempo = (60 * 1000000L) / m;   // informational only
+    mf_calcClock(mf);
 }
 static void mf_setTicksPerQuarterNote(MD_MIDIFile* mf, uint16 ticks) {
     mf->_ticksPerQuarterNote = ticks;
-    mf_calcTickTime(mf);
+    mf_calcClock(mf);
 }
 static void mf_setTimeSignature(MD_MIDIFile* mf, uint8 n, uint8 d) {
     mf->_timeSignature[0] = n;
     mf->_timeSignature[1] = d;
-    mf_calcTickTime(mf);
 }
-
-static void mf_synchTracks(MD_MIDIFile* mf)
-{
-    for (uint16 i = 0; i < mf->_trackCount; i++)
-        mf->_track[i]._elapsedTicks = 0;
-    mf->_lastTickCheckTime = micros();
-    mf->_lastTickError = 0;
-}
-
 
 // ---------------------------------------------------------------------------------------------
 // midi track helpers
@@ -210,7 +173,7 @@ static void mt_restart(MD_MFTrack* mt)
 {
   mt->_currOffset = 0;
   mt->_endOfTrack = false;
-  mt->_elapsedTicks = 0;
+  mt->_nextTick = 0;
 }
 
 static void mt_reset(MD_MFTrack* mt)
@@ -505,97 +468,52 @@ void mt_parseEvent(MD_MIDIFile* mf, MD_MFTrack* mt) {
     }
 }
 
-static bool mt_getNextEvent(MD_MIDIFile *mf, MD_MFTrack *mt, uint16 tickCount) {
-    // track_event = <time:v> + [<midi_event> | <meta_event> | <sysex_event>]
-
-    // is there anything to process?
+// Read the delta-time in front of the track's next event and schedule it.
+static void mt_readDelta(MD_MIDIFile* mf, MD_MFTrack* mt) {
     if (mt->_endOfTrack)
-        return(false);
-
-    // move the file pointer to where we left off
-    fd_seekSet(&mf->_fd, mt->_startOffset+mt->_currOffset);
-
-    // Work out new total elapsed ticks - include the overshoot from
-    // last event.
-    mt->_elapsedTicks += tickCount;
-
-    // Get the DeltaT from the file in order to see if enough ticks have
-    // passed for the event to be active.
-    uint32 deltaT = fd_readVarLen(&mf->_fd);
-
-    // If not enough ticks, just return without saving the file pointer and 
-    // we will go back to the same spot next time.
-    if (mt->_elapsedTicks < deltaT)
-        return(false);
-
-    // Adjust the total elapsed time to the error against actual DeltaT to avoid 
-    // accumulation of errors, as we only check for _elapsedTicks being >= ticks,
-    // giving positive biased errors every time.
-    mt->_elapsedTicks -= deltaT;
-
-    DUMP("dT: %d + %d", deltaT, mt->_elapsedTicks);
-
-    mt_parseEvent(mf, mt);
-
-    // remember the offset for next time
+        return;
+    if (mt->_currOffset >= mt->_length) {
+        mt->_endOfTrack = true;     // catch end of track when there is no META event
+        return;
+    }
+    fd_seekSet(&mf->_fd, mt->_startOffset + mt->_currOffset);
+    mt->_nextTick += fd_readVarLen(&mf->_fd);
     mt->_currOffset = fd_pos(&mf->_fd) - mt->_startOffset;
-
-    // catch end of track when there is no META event  
-    mt->_endOfTrack = mt->_endOfTrack || (mt->_currOffset >= mt->_length);
-    if (mt->_endOfTrack) { DUMP(" - OUT OF TRACK"); }
-
-    return(true);
 }
 
-
-
-
-
-// ---------------------------------------------------------------------------------------------
-// midi file internal
-// ---------------------------------------------------------------------------------------------
-
-static inline bool mf_getNextEvent(MD_MIDIFile* mf) {
-
-    // if we are paused we are paused!
-    if (mf->_paused) 
-        return false;
-
-    // sync start all the tracks if we need to
-    if (!mf->_synchDone)
-    {
-        mf_synchTracks(mf);
-        mf->_synchDone = true;
+// Play every event of this track that is due at song tick 'now'.
+// track_event = <time:v> + [<midi_event> | <meta_event> | <sysex_event>]
+static void mt_playDue(MD_MIDIFile* mf, MD_MFTrack* mt, uint32 now) {
+    // bounded so one huge burst can't hold the interrupt forever;
+    // anything left over is still due and gets played on the next tick
+    for (uint16 n = 0; n < 128; n++) {
+        if (mt->_endOfTrack || (int32)(mt->_nextTick - now) > 0)
+            return;
+        fd_seekSet(&mf->_fd, mt->_startOffset + mt->_currOffset);
+        mt_parseEvent(mf, mt);
+        mt->_currOffset = fd_pos(&mf->_fd) - mt->_startOffset;
+        mt_readDelta(mf, mt);
     }
+}
 
-    // check if enough time has passed for a MIDI tick
-    uint16 ticks = mf_tickClock(mf);
-
-//    dbg("tick = %d", ticks);
-//    return true;
-
-    if (ticks == 0)
-        return false;
-
+// Earliest scheduled event over all tracks.
+static void mf_calcNextDue(MD_MIDIFile* mf) {
+    uint32 due = mf->_now + 0x40000000UL;   // nothing scheduled: far in the future
     for (uint16 i = 0; i < mf->_trackCount; i++) {
-        // Limit n to be a sensible number of events in the loop counter
-        // When there are no more events, just break out
-        // Other than the first event, the others have an elapsed time of 0 (ie occur simultaneously)
-        for (uint8 n=0; n < 100; n++) {
-            if (!mt_getNextEvent(mf, &mf->_track[i], n==0 ? ticks : 0))
-                break;
-        }
+        MD_MFTrack* mt = &mf->_track[i];
+        if (!mt->_endOfTrack && (int32)(mt->_nextTick - due) < 0)
+            due = mt->_nextTick;
     }
-
-    return(true);
+    mf->_nextDue = due;
 }
 
 static bool mf_init(MD_MIDIFile* mf) {
     mf->_paused = true;
+    mf->_smpte = false;
+    if (mf->_clockUs16 == 0)
+        mf->_clockUs16 = 15625;                        // 1024 Hz until MD_SetClock() says otherwise
     mf_setTicksPerQuarterNote(mf, 48);                 // 48 ticks per quarter note
-    mf_setTempo(mf, 120);                              // 120 beats per minute
-    mf_setTempoAdjust(mf, 0);                          // 0 beats per minute adjustment
-    mf_setMicrosecondPerQuarterNote(mf, 500000);      // 500,000 microseconds per quarter note
+    mf_setMicrosecondPerQuarterNote(mf, 500000);      // 500,000 microseconds per quarter note (120 bpm)
     mf_setTimeSignature(mf, 4, 4);                     // 4/4 time
     for (uint16 i=0; i<MIDI_MAX_TRACKS; i++) {
         mt_reset(&mf->_track[i]);
@@ -653,9 +571,10 @@ static bool mf_init(MD_MIDIFile* mf) {
                 return false;
             }
         }
-        mf->_ticksPerQuarterNote = framespersecond * resolution;
+        mf->_ticksPerQuarterNote = framespersecond * resolution;   // ticks per second
+        mf->_smpte = true;                                          // tempo events don't apply
     } 
-    mf_calcTickTime(mf);  // we may have changed from default, so recalculate
+    mf_calcClock(mf);  // we may have changed from default, so recalculate
 
     // load tracks
     bool failed = false;
@@ -699,10 +618,47 @@ static bool mf_init(MD_MIDIFile* mf) {
 // public
 // ---------------------------------------------------------------------------------------------
 
-void MD_Update(MD_MIDIFile* mf, uint32 microSeconds)
+void MD_SetClock(MD_MIDIFile* mf, uint32 timerHz)
 {
-    currentMicros = microSeconds;
-    mf_getNextEvent(mf);
+    if (timerHz == 0)
+        return;
+    mf->_clockUs16 = (16000000UL + (timerHz >> 1)) / timerHz;   // 1024 Hz -> 15625 (exact)
+    mf_calcClock(mf);
+}
+
+// Kept out of line so the per-interrupt path in MD_Tick() doesn't have to
+// save all the registers the event parser needs.
+static void __attribute__((noinline)) mf_playDue(MD_MIDIFile* mf, uint32 now)
+{
+    for (uint16 i = 0; i < mf->_trackCount; i++)
+        mt_playDue(mf, &mf->_track[i], now);
+    mf_calcNextDue(mf);
+}
+
+// Called from the timer interrupt. The common case (no song tick, or a tick
+// with nothing due) is a few adds and compares; there is no multiply/divide.
+void MD_Tick(MD_MIDIFile* mf, uint16 interrupts)
+{
+    if (mf->_paused)
+        return;
+
+    uint32 acc = mf->_clockAcc;
+    while (interrupts--)            // normally 1; more if the handler was busy
+        acc += mf->_clockStep;
+
+    uint32 threshold = mf->_clockThreshold;
+    uint32 now = mf->_now;
+    while (acc >= threshold) {
+        acc -= threshold;
+        now++;
+    }
+    mf->_clockAcc = acc;
+    mf->_now = now;
+
+    if ((int32)(mf->_nextDue - now) > 0)
+        return;
+
+    mf_playDue(mf, now);
 }
 
 
@@ -739,8 +695,6 @@ void MD_Pause(MD_MIDIFile* mf, bool bMode) {
     mf->_paused = bMode;
     if (mf->_paused) {
         MD_Silence(mf);
-    } else {
-        mf->_lastTickCheckTime = micros();
     }
 }
 
@@ -750,10 +704,13 @@ void MD_Restart(MD_MIDIFile* mf) {
     // track only and in this case always sync from track 0.
     dbg("Midi restart");
     MD_Pause(mf, true);
+    mf->_now = 0;
+    mf->_clockAcc = 0;
     for (uint16 i=0; i<mf->_trackCount; i++) {
         mt_restart(&mf->_track[i]);
+        mt_readDelta(mf, &mf->_track[i]);
     }
-    mf->_synchDone = false;
+    mf_calcNextDue(mf);
     MD_Pause(mf, false);
 }
 
