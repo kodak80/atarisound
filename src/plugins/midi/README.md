@@ -10,6 +10,19 @@ midi_isa.mxp / midi_isa.jam plays through an MPU401 compatible ISA device assume
 ISA_BIOS is recommended but it can work without on some recognised computer types
 https://github.com/agranlund/raven/tree/main/sw/isa/isa_bios
 
+## mxPlay version
+
+Version 1.1 of the MXP plugins reports the real song length, supports
+mute, and has two features that need the updated mxPlay in
+`bin/mxplay/mxplay.app` (built from https://github.com/kodak80/mxplay-raven):
+
+- moving on to the next playlist entry as soon as the song ends
+- the panel volume slider controlling MIDI volume (each channel's CC7 is scaled)
+
+With other mxPlay versions the plugins still work: the playlist moves on
+about 1 second after the song ends (from the reported length), and the
+volume slider has no effect on MIDI. See `bin/mxplay/README.txt`.
+
 ---
 
 MXP plugin is for use with mxPlay (c) Miro Kropacek.
