@@ -13,11 +13,12 @@ https://github.com/agranlund/raven/tree/main/sw/isa/isa_bios
 ## mxPlay version
 
 Version 1.1 of the MXP plugins reports the real song length, supports
-mute, and has two features that need the updated mxPlay in
+mute, and has two features that need the updated mxPlay 2.1.2r in
 `bin/mxplay/mxplay.app` (built from https://github.com/kodak80/mxplay-raven):
 
 - moving on to the next playlist entry as soon as the song ends
-- the panel volume slider controlling MIDI volume (each channel's CC7 is scaled)
+- the panel volume slider controlling MIDI volume (each channel's CC7 is scaled),
+  on a plain ST/STE as well as with a CODEC or GSXB
 
 With other mxPlay versions the plugins still work: the playlist moves on
 about 1 second after the song ends (from the reported length), and the
