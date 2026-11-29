@@ -310,7 +310,7 @@ void mt_parseEvent(MD_MIDIFile* mf, MD_MFTrack* mt) {
                     mf->_mev.data[0] = (value >> 16) & 0xFF;
                     mf->_mev.data[1] = (value >> 8) & 0xFF;
                     mf->_mev.data[2] = value & 0xFF;
-                    DUMP("SET TEMPO to %d us/tick or %d bpm", mf_getTickTime(mf), mf_getTempo(mf));
+                    DUMP("SET TEMPO to %lu us/quarter or %d bpm", (unsigned long)mf->_usPerQuarter, mf_getTempo(mf));
                 }
                 break;
 
@@ -337,51 +337,40 @@ void mt_parseEvent(MD_MIDIFile* mf, MD_MFTrack* mt) {
 
                         DUMP("KEY SIGNATURE");
                         const char* aaa[] = {"Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#"};
-                        if (sf >= -7 && sf <= 7) 
+                        char key[8];
+                        if (sf >= -7 && sf <= 7 && mi <= 1)
                         {
-                            switch(mi)
-                            {
-                            case 0:
-                                strcpy(mev.chars, aaa[sf+7]);
-                                strcat(mev.chars, "M");
-                                break;
-                            case 1:
-                                strcpy(mev.chars, aaa[sf+10]);
-                                strcat(mev.chars, "m");
-                                break;
-                            default:
-                                strcpy(mev.chars, "Err"); // error mi
-                            }
+                            strcpy(key, aaa[sf + (mi ? 10 : 7)]);
+                            strcat(key, mi ? "m" : "M");
                         }
                         else
                         {
-                            strcpy(mev.chars, "Err"); // error sf
+                            strcpy(key, "Err"); // error sf/mi
                         }
-                        mev.size = strlen(mev.chars); // change META length
-                        DUMP("[%s]", mev.chars);
+                        DUMP("[%s]", key);
                 }
                 break;
 
                 case 0x00:  // Sequence Number
                 {
                     uint16 x = fd_readMultiByte(&mf->_fd, MB_WORD);
-                    mev.data[0] = (x >> 8) & 0xFF;
-                    mev.data[1] = x & 0xFF;
-                    DUMP("SEQUENCE NUMBER %02x %02x", mev.data[0], mev.data[1]);
+                    mf->_mev.data[0] = (x >> 8) & 0xFF;
+                    mf->_mev.data[1] = x & 0xFF;
+                    DUMP("SEQUENCE NUMBER %02x %02x", mf->_mev.data[0], mf->_mev.data[1]);
                 }
                 break;
 
                 case 0x20:  // Channel Prefix
                 {
-                    mev.data[0] = fd_readMultiByte(&mf->_fd, MB_BYTE);
-                    DUMP("CHANNEL PREFIX %02x", mev.data[0]);
+                    mf->_mev.data[0] = fd_readMultiByte(&mf->_fd, MB_BYTE);
+                    DUMP("CHANNEL PREFIX %02x", mf->_mev.data[0]);
                 }
                 break;
 
                 case 0x21:  // Port Prefix
                 {
-                    mev.data[0] = fd_readMultiByte(&mf->_fd, MB_BYTE);
-                    DUMP("PORT PREFIX %02x", mev.data[0]);
+                    mf->_mev.data[0] = fd_readMultiByte(&mf->_fd, MB_BYTE);
+                    DUMP("PORT PREFIX %02x", mf->_mev.data[0]);
                 }
                 break;
                 #endif

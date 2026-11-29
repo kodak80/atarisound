@@ -98,7 +98,6 @@ typedef struct {
     bool        _looping;                                   ///< if true we are currently looping
 
     uint16      _tempo;                                     ///< tempo for this file in beats per minute
-    int16       _tempoDelta;                                ///< tempo offset adjustment in beats per minute
 
     uint8       _timeSignature[2];                          ///< time signature [0] = numerator, [1] = denominator
 
