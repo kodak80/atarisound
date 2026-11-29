@@ -332,7 +332,7 @@ extern struct SAudioPlugin mx_plugin;
 const struct SInfo mx_info =
 {
 	"Anders Granlund",
-	"1.0",
+	"1.1",
 	"MD_MIDIFile",
 	"Marco Colli",
 	"1.0",
