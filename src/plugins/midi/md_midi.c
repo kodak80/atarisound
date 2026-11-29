@@ -698,20 +698,62 @@ void MD_Pause(MD_MIDIFile* mf, bool bMode) {
     }
 }
 
-void MD_Restart(MD_MIDIFile* mf) {
-    // track 0 contains information that does not need to be reloaded every time, 
-    // so if we are looping, ignore restarting that track. The file may have one 
-    // track only and in this case always sync from track 0.
-    dbg("Midi restart");
-    MD_Pause(mf, true);
+// Back to the start of the song, without touching the output.
+static void mf_rewind(MD_MIDIFile* mf) {
     mf->_now = 0;
     mf->_clockAcc = 0;
+    // a song that changed tempo must start again at the default tempo,
+    // or a replay starts at whatever tempo the last play ended with
+    mf->_usPerQuarter = 500000;
+    mf->_tempo = 120;
+    mf_calcClock(mf);
     for (uint16 i=0; i<mf->_trackCount; i++) {
         mt_restart(&mf->_track[i]);
         mt_readDelta(mf, &mf->_track[i]);
     }
     mf_calcNextDue(mf);
+}
+
+void MD_Restart(MD_MIDIFile* mf) {
+    dbg("Midi restart");
+    MD_Pause(mf, true);
+    mf_rewind(mf);
     MD_Pause(mf, false);
+}
+
+// Song length in milliseconds: runs through the whole file once with the
+// output switched off, following the tempo map. Call before playing.
+uint32 MD_GetLengthMs(MD_MIDIFile* mf) {
+    void (*midiHandler)(MD_midi_event*) = mf->_midiHandler;
+    void (*sysexHandler)(MD_sysex_event*) = mf->_sysexHandler;
+    void (*metaHandler)(const MD_meta_event*) = mf->_metaHandler;
+    bool paused = mf->_paused;
+    mf->_midiHandler = null;
+    mf->_sysexHandler = null;
+    mf->_metaHandler = null;
+
+    mf_rewind(mf);
+    unsigned long long quarterUs = 0;                 // sum of ticks * us-per-quarter
+    for (uint32 steps = 0; steps < 0x100000UL; steps++) {
+        if (MD_isEOF(mf))
+            break;
+        uint32 next = mf->_nextDue;
+        if ((int32)(next - mf->_now) > 0) {
+            uint32 usq = mf->_smpte ? 1000000UL : mf->_usPerQuarter;
+            quarterUs += (unsigned long long)(next - mf->_now) * usq;
+            mf->_now = next;
+        }
+        mf_playDue(mf, mf->_now);           // applies tempo changes on the way
+    }
+    uint32 ppqn = mf->_ticksPerQuarterNote ? mf->_ticksPerQuarterNote : 1;
+    uint32 ms = (uint32)(quarterUs / ((unsigned long long)ppqn * 1000));
+
+    mf_rewind(mf);
+    mf->_midiHandler = midiHandler;
+    mf->_sysexHandler = sysexHandler;
+    mf->_metaHandler = metaHandler;
+    mf->_paused = paused;
+    return ms;
 }
 
 bool MD_isEOF(MD_MIDIFile* mf) {

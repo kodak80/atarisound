@@ -115,6 +115,7 @@ extern void MD_Close(MD_MIDIFile* md);
 
 extern void MD_SetClock(MD_MIDIFile* mf, uint32 timerHz);     ///< call before MD_Restart, with the real timer rate
 extern void MD_Tick(MD_MIDIFile* mf, uint16 interrupts);      ///< call from the timer with the number of interrupts since last call
+extern uint32 MD_GetLengthMs(MD_MIDIFile* mf);                ///< song length, scanned once with the output off
 extern void MD_Pause(MD_MIDIFile* mf, bool bMode);
 extern void MD_Restart(MD_MIDIFile* mf);
 extern bool MD_isEOF(MD_MIDIFile* mf);
