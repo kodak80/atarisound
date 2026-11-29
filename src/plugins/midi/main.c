@@ -201,8 +201,10 @@ void midiEventHandler(MD_midi_event *pev) {
             midiChanVol[ch] = msg[2];
             msg[2] = midiScaleVol(msg[2]);
             midiChanSent |= (1 << ch);
-        } else if (!(midiChanSent & (1 << ch)) && (midiMuted || midiMasterVol != 128)) {
-            // first use of a channel at reduced volume: set its CC7 first
+        } else if (!(midiChanSent & (1 << ch))) {
+            // first use of a channel in this song: always set its CC7 first,
+            // also at full volume - the synth keeps whatever it was sent last,
+            // e.g. a lowered volume from an earlier mxPlay session
             midiSendChanVol(ch);
         }
     }
